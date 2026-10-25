@@ -27,6 +27,11 @@ __pycache__/
 # ---------------- 运行态 ----------------
 logs/
 
+# 登录会话缓存（含 unionid / openid / mid / device_token，绝不能入库）
+user_session.json
+user_session_v2.json
+session*.json
+
 # ---------------- 编辑器 / 系统 ----------------
 .vscode/
 .idea/
