@@ -12,10 +12,10 @@ Kotlin + Jetpack Compose + Material 3，支持莫奈动态取色。
 
 | 版本 | 路径 |
 |---|---|
-| v1.12.0（当前正式版） | `FkstClient-v1.12.0-release.apk` |
+| v1.12.1（当前正式版） | `FkstClient-v1.12.1-release.apk` |
+| v1.12.0 | `FkstClient-v1.12.0-release.apk` |
 | v1.11.5 | `FkstClient-v1.11.5-release.apk` |
-| v1.11.4 | `FkstClient-v1.11.4-release.apk` |
-| v1.8.0 ~ v1.11.3（历史归档） | `release/` |
+| v1.8.0 ~ v1.11.4（历史归档） | `release/` |
 
 ## 构建
 
