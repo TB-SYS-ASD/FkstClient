@@ -635,6 +635,7 @@ class AppViewModel(val repo: Repository) : ViewModel() {
         lettersRaw = ""
         letterRefreshing = false
         coinState = null
+        medalCount = null
         socialTab = 0
         autoChecked = false
         collectedIds = emptySet()
@@ -798,6 +799,7 @@ class AppViewModel(val repo: Repository) : ViewModel() {
         runCatching { Api.profile(client, mid) }.onSuccess { myProfile = it }
         runCatching { Api.myStats(client) }.onSuccess { myStats = it }
         runCatching { Api.coinState(client) }.onSuccess { coinState = it }
+        runCatching { Api.medalBalance(client) }.onSuccess { medalCount = it }
     }
 
     fun loadMyNotes(reset: Boolean = false) {
@@ -1279,6 +1281,64 @@ class AppViewModel(val repo: Repository) : ViewModel() {
                 onDone(false, 0)
             } finally {
                 tippingNote = ""
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 硬币兑换勋章
+    //
+    // 老通道（v1）下 ExchangeSTCoin 被服务端判下线，换到新版统一通道（2.6.3）复活了，
+    // 详见 Api.exchangeCoinToMedal 的注释。
+
+    /** 正在兑换（按钮转圈 / 防重复点击） */
+    var exchanging by mutableStateOf(false)
+        private set
+
+    /** 勋章余额（按 STMedalDetails 流水估算；null = 没拿到） */
+    var medalCount by mutableStateOf<Int?>(null)
+        private set
+
+    /**
+     * 硬币 → 勋章。
+     *
+     * 比例由服务端决定（客户端只传要换几枚勋章），余额不足时服务端回
+     * `res=2 + remind_hint`（例如「硬币数量不足，兑换失败」），原样交给 [onResult]。
+     *
+     * @param onResult (成功?, 给用户看的文案)
+     */
+    fun exchangeCoinToMedal(count: Int, onResult: (Boolean, String) -> Unit) {
+        if (exchanging) return
+        if (count <= 0) {
+            onResult(false, "数量要大于 0")
+            return
+        }
+        exchanging = true
+        viewModelScope.launch {
+            try {
+                val r = Api.exchangeCoinToMedal(client, count)
+                val res = r.intOr("res", -1)
+                if (res == 0) {
+                    val state = runCatching { Api.coinState(client) }.getOrNull()
+                    if (state != null) coinState = state
+                    val msg = buildString {
+                        append("兑换成功")
+                        state?.let { append(" · 剩余硬币 ${it.coinCount}") }
+                    }
+                    toast = msg
+                    onResult(true, msg)
+                } else {
+                    val msg = r.str("remind_hint").ifBlank {
+                        r.str("error").ifBlank { "兑换失败（res=$res）" }
+                    }
+                    onResult(false, msg)
+                }
+                // 余额/勋章数都可能变了，统一刷一遍
+                runCatching { Api.coinState(client) }.onSuccess { coinState = it }
+                runCatching { Api.medalBalance(client) }.onSuccess { medalCount = it }
+            } catch (t: Throwable) {
+                onResult(false, "兑换失败：${friendlyError(t)}")
+            } finally {
+                exchanging = false
             }
         }
     }

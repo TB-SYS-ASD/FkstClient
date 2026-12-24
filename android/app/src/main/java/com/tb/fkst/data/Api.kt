@@ -446,6 +446,79 @@ object Api {
         )
     }
 
+    // ------------------------------------------------------------ 硬币 ↔ 勋章兑换
+    //
+    // 2026-12-24 实测：老通道（v1，MD5 签名）下 `ExchangeSTCoin` 永远回
+    //   「硬币兑换勋章功能已全面升级，请APP升级最新版本了解详情」（服务端已下线）。
+    // 换到**新版统一通道**（2.6.3 / HMAC-SHA256，见 FkstClient.yexRequest）后活了：
+    //   ExchangeSTCoin  count=1 → {"res":2,"remind_hint":"硬币数量不足，兑换失败"}
+    //   说明服务端真的在查余额，不再是短路拒绝。
+    //
+    // 两个接口都**不抛 res != 0**，把 `res` / `remind_hint` 交给上层展示：
+    // 余额不足这类业务提示（"硬币数量不足，兑换失败"）就是服务端给的文案。
+
+    /**
+     * 硬币 → 勋章（[count] 枚勋章要花掉的硬币由服务端按比例结算）。
+     * 成功 `res = 0`；余额不足 `res = 2` + `remind_hint`。
+     */
+    suspend fun exchangeCoinToMedal(client: FkstClient, count: Int): JSONObject {
+        val n = count.coerceAtLeast(1)
+        return client.yexRequest(
+            "ExchangeSTCoin",
+            mapOf("count" to n.toString()),
+            expectRes = false,
+        )
+    }
+
+    /**
+     * 勋章余额（按 `STMedalDetails` 流水估算）。
+     *
+     * 平台没有「当前勋章数」的现成字段，只有流水账 `STMedalDetails(page, tab)`：
+     *   - `tab=1` 是**获得**（type 9「新注册获取」…）
+     *   - `tab=2` 是**消耗**（type 101「兑换硬币」…）
+     * 每条带 `number`，余额 ≈ Σtab1 − Σtab2。2026-12-24 实测这个估算与
+     * `ExchangeSTMedal` 的「勋章数量不足」判定一致（1 获得 − 1 消耗 = 0）。
+     *
+     * 拿不到数据时返回 null，界面上显示「—」而不是 0。
+     */
+    suspend fun medalBalance(client: FkstClient): Int? {
+        var gained = 0
+        var spent = 0
+        var any = false
+        for (tab in listOf("1", "2")) {
+            var page = 0
+            var sum = 0
+            while (true) {
+                val r = client.yexRequest(
+                    "STMedalDetails",
+                    mapOf("tab" to tab, "page" to page.toString(), "ct" to "50"),
+                    expectRes = false,
+                ).also { if (it.intOr("res", -1) != 0) return null }
+                val arr = r.optJSONArray("details") ?: break
+                any = true
+                for (i in 0 until arr.length()) {
+                    sum += arr.optJSONObject(i)?.optInt("number", 0) ?: 0
+                }
+                if (r.boolOr("over", true) || arr.length() == 0 || page >= 20) break
+                page++
+            }
+            if (tab == "1") gained = sum else spent = sum
+        }
+        return if (any) (gained - spent).coerceAtLeast(0) else null
+    }
+
+    /**
+     * 勋章 → 硬币（[count] 枚勋章，实测回「勋章数量不足，兑换失败」说明入参是勋章数）。
+     */
+    suspend fun exchangeMedalToCoin(client: FkstClient, count: Int): JSONObject {
+        val n = count.coerceAtLeast(1)
+        return client.yexRequest(
+            "ExchangeSTMedal",
+            mapOf("count" to n.toString()),
+            expectRes = false,
+        )
+    }
+
     // ------------------------------------------------------------ 发布笔记
 
     /**

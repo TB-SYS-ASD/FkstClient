@@ -70,6 +70,85 @@ class FkstClient(
         return params
     }
 
+    // --------------------------------------------------------------- 新版统一通道（2.6.3）
+
+    /** 新版通道的 salt = 静态盐 + loginToken（未登录时只有静态盐） */
+    fun yexSalt(): String =
+        Constants.YEX_STATIC_SALT + (dynamicParams["loginToken"] ?: "")
+
+    /** 新版统一通道的公共参数（字段与官方 2.6.3 一致，见 api_sec.json common_params） */
+    private fun buildYexParams(input: Map<String, String>): LinkedHashMap<String, String> {
+        val d = Constants.DEVICE_PARAMS
+        val p = LinkedHashMap<String, String>()
+        p["api_key"] = Constants.YEX_API_KEY
+        p["call_id"] = System.currentTimeMillis().toString()
+        p["platform_id"] = "2"
+        p["app_v"] = Constants.YEX_APP_V
+        p["app_c"] = Constants.YEX_APP_C
+        p["appid"] = d["appid"] ?: "wx2bd42ba7f4c547f5"
+        p["mid"] = dynamicParams["mid"] ?: "1"
+        p["unionid"] = dynamicParams["unionid"] ?: "guest"
+        p["openid"] = dynamicParams["openid"] ?: "guest"
+        p["token_seed"] = dynamicParams["tokenSeed"] ?: ""
+        p["device_token"] = dynamicParams["device_token"] ?: ""
+        p["oam"] = "0"
+        p["sign_algorithm"] = "hamc-sha256"
+        p["channel"] = "normal"
+        p["device_imei"] = d["device_imei"] ?: ""
+        p["rom"] = d["rom"] ?: ""
+        p["brand"] = d["brand"] ?: ""
+        p["model"] = d["model"] ?: ""
+        p["os_v"] = d["os_v"] ?: ""
+        p.putAll(input)
+        return p
+    }
+
+    /**
+     * 走新版统一通道发一个请求（HMAC-SHA256 + 公共参数，form 表单）。
+     *
+     * 响应同样是 `{res, remind_hint, …}`，`res != 0` 时按 [expectRes] 抛 [FkstApiException]；
+     * 需要自己读 `remind_hint` 的接口（兑换类）传 `expectRes = false` 拿原始 JSON。
+     */
+    suspend fun yexRequest(
+        name: String,
+        params: Map<String, String> = emptyMap(),
+        signAll: Boolean = true,
+        expectRes: Boolean = true,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val built = buildYexParams(params)
+        val signed = LinkedHashMap(built)
+        signed["api_sig"] = Signer.signYex(built, yexSalt(), signAll)
+        val url = Constants.API_BASE + name
+
+        var text: String? = null
+        var lastError: Throwable? = null
+        for (attempt in 0 until 3) {
+            throttle()
+            try {
+                text = send("POST", url, signed)
+                break
+            } catch (t: Throwable) {
+                lastError = t
+                delay(1500L * (attempt + 1))
+            }
+        }
+        val body = text ?: throw FkstApiException(
+            name, null, "网络失败: ${lastError?.message ?: "unknown"}"
+        )
+        val json = try {
+            JSONObject(body)
+        } catch (t: Throwable) {
+            throw FkstApiException(name, null, "非 JSON 响应: ${body.take(200)}")
+        }
+        if (expectRes && json.intOr("res", -1) != 0) {
+            val msg = json.str("error").ifBlank {
+                json.str("remind_hint").ifBlank { json.toString() }
+            }
+            throw FkstApiException(name, json, "[$name] res=${json.opt("res")} $msg")
+        }
+        json
+    }
+
     // ------------------------------------------------------------------ 请求
 
     suspend fun request(
@@ -351,7 +430,39 @@ class FkstClient(
         dynamicParams.putAll(Constants.DEFAULT_DYNAMIC)
     }
 
+    /** 把 YEX 账号对象（mid/unionid/openid/loginToken/tokenSeed/deviceToken）写进会话 */
+    private fun applyAccount(account: JSONObject) {
+        updateDynamic(
+            "unionid" to account.str("unionid"),
+            "openid" to account.str("openid"),
+            "mid" to account.str("mid"),
+            "device_token" to account.str("deviceToken"),
+            "loginToken" to account.str("loginToken"),
+            "tokenSeed" to account.str("tokenSeed"),
+        )
+    }
+
     suspend fun login(phone: String, password: String): JSONObject {
+        // ---- 1. 新版统一通道：一次加密登录把所有凭据拿全 ----
+        //
+        // YEXAccountLoginByPhoneNumber 解密出来的账号对象同时带
+        // mid / unionid / openid / loginToken / tokenSeed / deviceToken，
+        // 而老链路（STAccountLogin3）的明文响应里**没有** loginToken/tokenSeed，
+        // 以前必须再补一次 YEX 登录。现在一步到位。
+        try {
+            val account = YexLogin.passwordLogin(phone, password, this)
+            applyAccount(account)
+            updateDynamic("yexError" to "")
+            return JSONObject().apply {
+                put("res", 0)
+                put("via", "yex")
+                put("mid", account.str("mid"))
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("FkstClient", "新版通道登录失败，回落老通道: ${t.message}")
+        }
+
+        // ---- 2. 回落老通道（STAccountLogin3，v1 协议） ----
         val payload = request(
             "LOGIN",
             mapOf(
@@ -366,25 +477,16 @@ class FkstClient(
             "mid" to payload.str("mid"),
             "device_token" to payload.str("device_token"),
             // H5 实时答题（paperExercises-v18）签名种子要用 loginToken 原文；
-            // tokenSeed 同样要带进 H5 query。login() 漏抓这两个会导致只能看题、不能跳官方 H5 练习。
+            // tokenSeed 同样要带进 H5 query。
             "loginToken" to payload.str("loginToken"),
             "tokenSeed" to payload.str("tokenSeed"),
         )
 
-        // STAccountLogin3 的明文响应里实测（2026-09-26）**没有** loginToken/tokenSeed，
-        // 必须再走一次官方的 YEX 加密登录通道拿 encryptedAccount 解出来。
-        // YEX 登录失败不阻塞主登录（ST 会话照常用，只是实时练习不可用）。
+        // 老通道的响应里没有 loginToken/tokenSeed，再补一次 YEX 登录（失败不阻塞主登录）
         try {
             val account = YexLogin.passwordLogin(phone, password, this)
-            updateDynamic(
-                "unionid" to account.str("unionid"),
-                "openid" to account.str("openid"),
-                "mid" to account.str("mid"),
-                "device_token" to account.str("deviceToken"),
-                "loginToken" to account.str("loginToken"),
-                "tokenSeed" to account.str("tokenSeed"),
-                "yexError" to "",
-            )
+            applyAccount(account)
+            updateDynamic("yexError" to "")
         } catch (t: Throwable) {
             android.util.Log.w("FkstClient", "YEX 登录失败（实时练习不可用）: ${t.message}")
             // 记下失败原因，实时练习页可以展示给用户看

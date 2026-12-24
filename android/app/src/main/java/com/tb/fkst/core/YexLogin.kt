@@ -3,14 +3,12 @@ package com.tb.fkst.core
 import android.util.Base64
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.PublicKey
-import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
@@ -18,36 +16,29 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * YEX 账号加密登录（移植自 fkst-desktop-main/fkst_client/client.py）。
+ * 新版统一通道的加密登录（`YEXAccountLoginByPhoneNumber`，官方 2.6.3）。
  *
- * 为什么需要它：ST 侧的 `STAccountLogin3` 明文响应里只有 unionid/openid/mid/device_token，
- * **没有 loginToken / tokenSeed**（2026-09-26 抓包证实），而官方 H5 实时练习
- * （paperExercises-v18）的 URL 签名必须要 loginToken 原文。
+ * 为什么需要它：新版登录解密出来的账号对象同时带
+ * `mid / unionid / openid / loginToken / tokenSeed / deviceToken`，
+ * 而老通道 `STAccountLogin3` 的明文响应里**没有 loginToken / tokenSeed**，
+ * 官方 H5 实时练习（paperExercises-v18）与新版签名 salt 都要用 loginToken 原文。
  *
- * 这条通道是官方 APP 真正的登录流程（GuideLoginActivity）：
+ * 流程（官方 GuideLoginActivity，2026-12-24 实测通过）：
  *   1. 业务 JSON（手机号+密码）用「验证公钥」做 RSA-PKCS1v15 包裹的 AES-256-GCM 信封加密；
- *   2. 同时带上一对**客户端现生成**的设备 RSA 公钥（public_key 参数）；
- *   3. 服务端把账号数据（含 loginToken/tokenSeed）用这把公钥加密成 encryptedAccount 回来；
+ *   2. 同时带上一对**客户端现生成**的设备 RSA 公钥（`public_key` 参数）；
+ *   3. 服务端把账号数据用这把公钥加密成 `encryptedAccount` 回来；
  *   4. 客户端用自己手里的私钥解密拿到明文账号。
  *
- * 签名与 ST 三件套完全不同：seed 是 64 位 hex 常量，HMAC-SHA256，登录时全量签名。
+ * 签名走新通道：HMAC-SHA256，key = `Constants.YEX_STATIC_SALT`（登录时还没有 loginToken），
+ * 全量签名。注意登录态按游客身份发（mid=1 / unionid=guest / openid=guest）。
  */
 object YexLogin {
 
-    // ---- 常量（与 desktop client.py 完全一致）----
-    private const val API_KEY = "d5f020b1acab8d83cba6953ad01633ba"
-    private const val APP_V = "2.2.5"
-    private const val APP_C = "188"
-    private const val APPID = "wx2bd42ba7f4c547f5"
-    private const val PLATFORM_ID = "2"
-    private const val BASE_URL = "https://api.yaerxing.com"
+    private const val BASE_URL = Constants.API_BASE
     private const val LOGIN_PATH = "YEXAccountLoginByPhoneNumber"
 
-    private const val SEED =
-        "ffe5688f23c50f1621bec974d5f997eac109702588c70cd22ec77668983f2d66"
-
-    // 抓包示例设备（OPPO PJJ110 / Android 10）
-    private const val DEVICE_IMEI = "2e87169336ceebac4fb541ba82dda677"
+    // 抓包示例设备（OPPO PJJ110 / Android 10），与 Constants.DEVICE_PARAMS 保持一致
+    private const val DEVICE_IMEI = "f448c5eaf564af4dc63d5c0587e68290"
     private const val DEVICE_ROM = "OPPO"
     private const val DEVICE_BRAND = "OPPO"
     private const val DEVICE_MODEL = "PJJ110"
@@ -72,8 +63,9 @@ object YexLogin {
      * 手机号+密码登录，返回解密后的账号 JSON。
      * 包含 mid / openid / unionid / tokenSeed / deviceToken / loginToken 等字段。
      *
-     * [session] 用于注入当前会话的公共参数（mid/unionid/...），登录前大多是 guest 也无妨。
+     * [session] 仅用于日志/兼容旧签名保留；登录请求固定以游客身份发出。
      */
+    @Suppress("UNUSED_PARAMETER")
     fun passwordLogin(
         phone: String,
         password: String,
@@ -96,28 +88,27 @@ object YexLogin {
         val encKey = Base64.encodeToString(
             rsaEncrypt(verPub, aesKey), Base64.NO_WRAP
         )
-        val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
         val encData = Base64.encodeToString(
-            aesGcmEncrypt(aesKey, iv, business.toByteArray(Charsets.UTF_8)),
+            aesGcmEncrypt(aesKey, business.toByteArray(Charsets.UTF_8)),
             Base64.NO_WRAP
         )
 
-        // ---- 3. 组参数 + 全量签名 ----
+        // ---- 3. 新版统一通道公共参数（游客身份）+ 信封字段 ----
         val params = linkedMapOf<String, String>(
-            "api_key" to API_KEY,
+            "api_key" to Constants.YEX_API_KEY,
             "call_id" to System.currentTimeMillis().toString(),
-            "platform_id" to PLATFORM_ID,
-            "app_v" to APP_V,
-            "app_c" to APP_C,
-            "appid" to APPID,
-            "mid" to session.mid,
-            "unionid" to (session.dynamicParams["unionid"] ?: "guest"),
-            "openid" to (session.dynamicParams["openid"] ?: "guest"),
-            "token_seed" to (session.dynamicParams["tokenSeed"] ?: ""),
-            "device_token" to (session.dynamicParams["device_token"] ?: ""),
-            "url_name" to "",
+            "platform_id" to "2",
+            "app_v" to Constants.YEX_APP_V,
+            "app_c" to Constants.YEX_APP_C,
+            "appid" to "wx2bd42ba7f4c547f5",
+            "mid" to "1",
+            "unionid" to "guest",
+            "openid" to "guest",
+            "token_seed" to "",
+            "device_token" to "",
             "oam" to "0",
             "sign_algorithm" to "hamc-sha256",
+            "channel" to "normal",
             "device_imei" to DEVICE_IMEI,
             "rom" to DEVICE_ROM,
             "brand" to DEVICE_BRAND,
@@ -127,20 +118,17 @@ object YexLogin {
             "encrypt_aes_key" to encKey,
             "encrypt_data" to encData,
         )
-        // 登录时无 loginToken，seed 不附加；全量签名（按 key 排序拼 KV）
-        val concat = params.entries
-            .filter { it.key != "api_sig" }
-            .sortedBy { it.key }
-            .joinToString("") { it.key + it.value }
-        params["api_sig"] = hmacSha256Hex(SEED, concat)
+        // 登录时无 loginToken，salt 就是静态盐；全量签名（字典序 k+v）
+        params["api_sig"] = Signer.signYex(params, Constants.YEX_STATIC_SALT)
 
         // ---- 4. 发请求 ----
-        val text = postForm("$BASE_URL/$LOGIN_PATH", params)
+        val text = postForm("$BASE_URL$LOGIN_PATH", params)
         val result = JSONObject(text)
-        val res = result.optInt("res", -1)
+        val res = result.intOr("res", -1)
         if (res != 0) {
-            val msg = result.optString("msg")
-                .ifBlank { result.optString("remind_hint") }
+            val msg = result.str("msg")
+                .ifBlank { result.str("remind_hint") }
+                .ifBlank { result.str("error") }
                 .ifBlank { "res=$res" }
             throw YexLoginException(msg, result)
         }
@@ -182,7 +170,8 @@ object YexLogin {
         }
 
     /** AES-256-GCM，输出 IV 前置 + 密文 + 128 位 tag（与 cryptography.AESGCM 一致）。 */
-    private fun aesGcmEncrypt(key: ByteArray, iv: ByteArray, plain: ByteArray): ByteArray {
+    private fun aesGcmEncrypt(key: ByteArray, plain: ByteArray): ByteArray {
+        val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
         val ct = cipher.doFinal(plain) // Android 已带 tag 后缀
@@ -195,12 +184,7 @@ object YexLogin {
         return cipher.doFinal(ctWithTag)
     }
 
-    fun hmacSha256Hex(key: String, msg: String): String {
-        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-        return mac.doFinal(msg.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-    }
+    fun hmacSha256Hex(key: String, msg: String): String = Signer.hmacSha256Hex(key, msg)
 
     /** 表单 POST（gzip 响应处理与 FkstClient.send 一致）。 */
     private fun postForm(url: String, params: Map<String, String>): String {
@@ -217,8 +201,9 @@ object YexLogin {
             conn.instanceFollowRedirects = true
             conn.doOutput = true
             conn.setRequestProperty("User-Agent", "android")
+            conn.setRequestProperty("Accept", "application/json")
             conn.setRequestProperty("Accept-Encoding", "gzip")
-            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             conn.setFixedLengthStreamingMode(body.size)
             conn.outputStream.use { it.write(body) }
 

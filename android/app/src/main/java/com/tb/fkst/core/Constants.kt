@@ -17,6 +17,30 @@ object Constants {
     /** 签名盐 */
     const val SIGN_SECRET = "9bldwb2d5d02e81h"
 
+    // ---------------------------------------------------------------- 新版统一 API（2.6.3）
+    //
+    // 2026-12-24 实测（官方 2.6.3 / versionCode 205，详见 API_RESEARCH.md 第二十节）：
+    // 官方把旧的 MD5 + 固定盐（上面那套）换成了**统一通道**：
+    //
+    //   公共参数   api_key=d5f020… / app_v=2.6.3 / app_c=205 / sign_algorithm=hamc-sha256
+    //   签名       api_sig = HMAC-SHA256(key = salt, data = 字典序 k+v)，小写 hex
+    //   salt       = YEX_STATIC_SALT + loginToken（登录后才有，游客时为空）
+    //   排他       key 以 "_" 开头的不参与签名
+    //
+    // 两套通道目前**并存**：老的 MD5 那套（ST 接口）照常能用，新通道主要带来：
+    //   - 一次加密登录（YEXAccountLoginByPhoneNumber）就把 loginToken/tokenSeed 拿全，
+    //     不用再 STAccountLogin3 + YexLogin 跑两遍；
+    //   - **ExchangeSTCoin 硬币兑换勋章复活了**（老通道永远回「功能已全面升级」）。
+    //
+    // ⚠️ 设计稿 api_sec.json 里给的「新静态盐」（ffe5688f…612ce622…）实测被服务端判
+    //    「非法请求2」；用**旧版**那串 gen16 反而通过，且 app_v 2.6.3 也认。所以这里
+    //    保留旧盐，别照抄设计稿。
+    const val YEX_API_KEY = "d5f020b1acab8d83cba6953ad01633ba"
+    const val YEX_APP_V = "2.6.3"
+    const val YEX_APP_C = "205"
+    const val YEX_STATIC_SALT =
+        "ffe5688f23c50f1621bec974d5f997eac109702588c70cd22ec77668983f2d66"
+
     /**
      * 密码盐。原文含希腊字母，这里用转义写法避免源文件编码问题：
      * Γ = U+0393, Κ = U+039A, ζ = U+03B6, Τ = U+03A4

@@ -81,6 +81,38 @@ object Signer {
         else -> signParams(params)
     }
 
+    // ------------------------------------------------------------ 新版统一通道（2.6.3）
+
+    /** HMAC-SHA256，输出小写 hex */
+    fun hmacSha256Hex(key: String, msg: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(msg.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 新版统一签名：`api_sig = HMAC-SHA256(key = salt, data = 字典序 k+v)`。
+     *
+     * - `signAll = true`：除 `api_sig` 与 `_` 开头的键，全部参数参与（字典序）
+     * - `signAll = false`：只有 `api_key` / `call_id` / `openid` 三个
+     * - `salt` 传 `Constants.YEX_STATIC_SALT + loginToken`（见 FkstClient.yexSalt）
+     */
+    fun signYex(params: Map<String, String>, salt: String, signAll: Boolean = true): String {
+        val body = StringBuilder()
+        if (signAll) {
+            params.entries
+                .filter { it.key != "api_sig" && !it.key.startsWith("_") }
+                .sortedBy { it.key }
+                .forEach { body.append(it.key).append(it.value) }
+        } else {
+            listOf("api_key", "call_id", "openid").forEach { k ->
+                body.append(k).append(params[k] ?: "")
+            }
+        }
+        return hmacSha256Hex(salt, body.toString())
+    }
+
     /** 登录密码 = MD5(明文 + 盐) */
     fun encryptPassword(password: String, salt: String = Constants.PWD_SALT): String =
         md5(password + salt)

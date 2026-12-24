@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,15 +38,22 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import com.tb.fkst.data.MyStats
@@ -333,6 +342,7 @@ private fun StatCell(label: String, value: Int, onClick: (() -> Unit)? = null) {
 @Composable
 private fun CoinBalanceCard(vm: AppViewModel, stats: MyStats?) {
     val balance = vm.coinState?.coinCount ?: stats?.coinCount
+    var showExchange by remember { mutableStateOf(false) }
 
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -365,12 +375,103 @@ private fun CoinBalanceCard(vm: AppViewModel, stats: MyStats?) {
                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                 )
             }
-            Text(
-                text = balance?.toString() ?: "—",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = balance?.toString() ?: "—",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+                TextButton(
+                    onClick = { showExchange = true },
+                    enabled = balance != null,
+                ) {
+                    Text("兑勋章")
+                }
+            }
         }
     }
+
+    if (showExchange) {
+        ExchangeMedalDialog(vm, balance, vm.medalCount) { showExchange = false }
+    }
+}
+
+/**
+ * 硬币兑换勋章弹窗。
+ *
+ * 接口 `ExchangeSTCoin`（count = 要换的勋章数），走的是新版统一通道：
+ * 老通道下它被服务端判下线，现在能正常返回业务结果了。
+ * 兑换比例由服务端按 count 结算，客户端不猜；失败时把服务端的 `remind_hint`
+ * （如「硬币数量不足，兑换失败」）直接展示出来。
+ */
+@Composable
+private fun ExchangeMedalDialog(
+    vm: AppViewModel,
+    balance: Int?,
+    medals: Int?,
+    onClose: () -> Unit,
+) {
+    var input by remember { mutableStateOf("1") }
+    var result by remember { mutableStateOf<String?>(null) }
+    var success by remember { mutableStateOf(false) }
+    val count = input.toIntOrNull() ?: 0
+
+    AlertDialog(
+        onDismissRequest = { if (!vm.exchanging) onClose() },
+        title = { Text("硬币兑换勋章") },
+        text = {
+            Column {
+                Text(
+                    text = "当前硬币：${balance?.toString() ?: "—"} · 当前勋章：${medals?.toString() ?: "—"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { v ->
+                        if (v.length <= 4 && v.all { it.isDigit() }) {
+                            input = v
+                            result = null
+                        }
+                    },
+                    label = { Text("要兑换的勋章数量") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "消耗的硬币由服务端按比例结算；余额不足时服务端会直接提示。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                result?.let { msg ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (success) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    vm.exchangeCoinToMedal(count) { ok, msg ->
+                        success = ok
+                        result = msg
+                        if (ok) onClose()
+                    }
+                },
+                enabled = !vm.exchanging && count > 0,
+            ) {
+                Text(if (vm.exchanging) "兑换中…" else "兑换")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose, enabled = !vm.exchanging) { Text("取消") }
+        },
+    )
 }
