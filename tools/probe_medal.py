@@ -20,7 +20,8 @@
 2. `ExchangeSTMedal` + `count` = **用 count 枚勋章兑换硬币**（实测报「勋章数量不足」，
    说明输入是勋章）。接口活着。
 
-3. `ExchangeSTCoin` + `count` = 硬币兑换勋章，**服务端已下线**：
+3. `ExchangeSTCoin` + `count` = 硬币兑换勋章，**老通道（v1）下服务端已下线**
+   （2026-12-24 补注：换新版统一通道后已复活，见 tools/probe_newapi.py 与 API_RESEARCH.md 第二十节）：
 
        {"res":2,"remind_hint":"硬币兑换勋章功能已全面升级，请APP升级最新版本了解详情"}
 

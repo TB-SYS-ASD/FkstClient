@@ -12,10 +12,10 @@ Kotlin + Jetpack Compose + Material 3，支持莫奈动态取色。
 
 | 版本 | 路径 |
 |---|---|
-| v1.12.1（当前正式版） | `FkstClient-v1.12.1-release.apk` |
+| v1.12.2（当前正式版） | `FkstClient-v1.12.2-release.apk` |
+| v1.12.1 | `FkstClient-v1.12.1-release.apk` |
 | v1.12.0 | `FkstClient-v1.12.0-release.apk` |
-| v1.11.5 | `FkstClient-v1.11.5-release.apk` |
-| v1.8.0 ~ v1.11.4（历史归档） | `release/` |
+| v1.8.0 ~ v1.11.5（历史归档） | `release/` |
 
 ## 构建
 
@@ -103,6 +103,7 @@ gradlew assembleRelease
 
 ### 其他
 - 每日签到（连续 3 天解锁私信，支持自动签到）
+- **硬币兑换勋章**（`ExchangeSTCoin`，走新版统一 API 通道）+ 硬币/勋章余额展示
 - 消息通知（按动作类型分类）
 - 首次启动引导（用户政策，只出现一次）
 - 更新检查（GitHub Releases，启动静默 + 设置页手动）
@@ -124,16 +125,18 @@ fkst_sdk/                Python SDK（v1 协议：MD5 签名，42 端点）
 tools/                   逆向工具
 ├── dex_strings.py       从加固 APK 的 dex 里扫字符串
 ├── probe_endpoint.py    端点探测（靠服务端「缺参提示」试参数）
-└── probe_paper_h5.py    试卷 H5 接口探测
+├── probe_paper_h5.py    试卷 H5 接口探测
+├── probe_medal.py       勋章流水 / 硬币兑换（v1 通道）
+└── probe_newapi.py      新版统一 API（2.6.3 / HMAC-SHA256）探测
 
-release/                 历史 APK 归档（v1.8.0 ~ v1.11.3）
-release-notes/           各版本发布说明（v1.5.0 ~ v1.12.0）
-API_RESEARCH.md          协议逆向完整记录（18 节）
+release/                 历史 APK 归档（v1.8.0 ~ v1.11.5）
+release-notes/           各版本发布说明（v1.5.0 ~ v1.12.1）
+API_RESEARCH.md          协议逆向完整记录（20 节）
 ```
 
 ## 协议参考
 
-`API_RESEARCH.md`（56KB，18 节）是协议层的完整成果。重点章节：
+`API_RESEARCH.md`（20 节）是协议层的完整成果。重点章节：
 
 | 节 | 内容 |
 |---|---|
@@ -146,11 +149,15 @@ API_RESEARCH.md          协议逆向完整记录（18 节）
 | 15 | 「赞过 / 收藏显示匿名」「关注粉丝显示不全」的原因 |
 | 17 | 拿到脱壳 dex 后的修正 |
 | 18 | 试卷库（`GetShuatiPaper5` / `GetZJPaperById5` / `CollectShuatiPaper` / `GetSearchPapers7`） |
+| 19 | 勋章与硬币兑换（`STMedalDetails` 的 `page` 从 0 开始） |
+| 20 | **新版统一 API（2.6.3 / HMAC-SHA256）**：登录一步到位、`ExchangeSTCoin` 复活、salt 踩坑 |
 
-**签名三变体**（`core/Signer.kt`）：
+**签名变体**（`core/Signer.kt`）：
 - `default` —— 字典序 KV 拼接 + `SIGN_SECRET` + `MD5(tpl)[5:21]`，再 MD5 大写
 - `note` —— H5 详情用，`call_id` 换 `timestamp`、`app_c` 换 `app_v`
 - `comment` —— 只签 `api_key + call_id + openid`
+- `signYex` —— **新版统一通道**：`HMAC-SHA256(key = 静态盐 + loginToken, data = 字典序 k+v)`
+  （`api_key=d5f020…`、`app_v=2.6.3`、`app_c=205`；登录与硬币兑换走这条，见第 20 节）
 
 **官方 APK 是支付宝 ashield 加固**：`classes.dex` 只是壳，静态反编译拿不到方法体；
 但字符串池明文，接口名能扫出来、参数能靠服务端「缺参提示」试出来。

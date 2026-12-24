@@ -1173,7 +1173,7 @@ POST /STMedalDetails  page=0&tab=2
 | 接口 | 参数 | 方向 | 状态 |
 |---|---|---|---|
 | `ExchangeSTMedal` | `count` | **勋章 → 硬币**（输入是勋章） | ✅ 活 |
-| `ExchangeSTCoin` | `count` | 硬币 → 勋章 | ❌ 服务端已下线 |
+| `ExchangeSTCoin` | `count` | 硬币 → 勋章 | ⚠️ 老通道下线；**新通道已复活，见第二十节** |
 
 ```
 POST /ExchangeSTMedal count=999999
@@ -1211,9 +1211,8 @@ POST /ExchangeSTCoin          （不带参数也一样）
 - **硬币余额**：`GetSTMyData5` → `coin_count`（同时给 `get_coin_day` / `get_coin_status`），
   已可用，客户端里目前标为「积分」
 - **勋章明细**：可做，数据形状已确认
-- **硬币 → 勋章**：**做不了**。服务端已下线，`ExchangeSTCoin` 只会回「请升级 APP」。
-  要找回新接口需要**当前最新版官方 APK**（我们手里的 dex 是 2.2.5，早于下线），
-  用 `tools/dex_strings.py` 扫字符串池才可能挖到新的方法名
+- **硬币 → 勋章**：~~**做不了**~~ → **2026-12-24 已解**：不是接口下线，是老签名通道被拒；
+  换新版统一通道（2.6.3，HMAC-SHA256）后 `ExchangeSTCoin` 正常走业务校验，见第二十节
 - **勋章 → 硬币**：接口活着，`ExchangeSTMedal` + `count`。但**兑换比例未验证**
   （未知「1 枚勋章换几枚硬币」），且会真实消耗勋章，需在真账号上确认后再实现
 
@@ -1221,3 +1220,109 @@ POST /ExchangeSTCoin          （不带参数也一样）
 
 `page` 从 0 开始的接口不止这一个 —— 探列表类接口时**先试 `page=0`**，
 否则会误判成「接口没数据 / 权限不足」。
+
+---
+
+## 二十、新版统一 API（2.6.3 / versionCode 205）与硬币兑换复活（2026-12-24 实测）
+
+> 依据：桌面上的 `api_sec.json`（`schema: fkzt-api-spec/1.0`，211 个端点）。
+> 配套工具：`tools/probe_newapi.py`（只读探测，凭据只走环境变量，不落盘）。
+
+### 20.1 新旧两条通道并存
+
+官方 2.6.3 把传输层换成了**统一通道**，但旧通道（v1，MD5 + `SIGN_SECRET`）目前**仍然有效**，
+两者可以混用（客户端现在是：老接口继续走 v1，登录 + 兑换走新通道）。
+
+| | 旧通道（v1） | 新通道（2.6.3） |
+|---|---|---|
+| `api_key` | `17bf6ed3b808eb7dcfa5wa0f1f0cf1de` | `d5f020b1acab8d83cba6953ad01633ba` |
+| `app_v` / `app_c` | `2.0.2` / `171` | `2.6.3` / `205` |
+| 签名 | MD5(KV + `SIGN_SECRET` + MD5(tpl)[5:21]).upper() | **HMAC-SHA256(key=salt, data=字典序 k+v)**，小写 hex |
+| 其它 | 有 `url_name` / `identity` / `um_token` | `sign_algorithm=hamc-sha256`、`channel=normal`、`oam=0` |
+
+新通道签名细节：
+
+- 参与签名的字段：除 `api_sig` 外全部（`sign_all=false` 时只有 `openid` / `api_key` / `call_id`），
+  **`_` 开头的键排除**；按 key 字典序拼 `k + v`（Java toString：int 十进制、bool `true/false`）
+- `salt = 静态盐 + loginToken`（未登录时 loginToken 为空，salt 就是静态盐）
+- 请求体：`application/x-www-form-urlencoded` 或 `application/json; charset=utf-8` **都接受**
+- 响应同旧通道：`{res, remind_hint, …}`，`res == 0` 为成功
+
+### 20.2 踩坑：设计稿里的「新静态盐」是错的
+
+`api_sec.json` 给的是 `ffe5688f23c50f16 + 612ce622ab6be009 + c109702588c70cd2 + 834f2b575890f8bf`，
+拿它签名一律回 `{"res":1,"remind_hint":"非法请求2"}`（试过 form / JSON / 登录 / 普通接口，全挂）。
+
+**服务端实际认的是旧版那串 gen16**：
+
+```
+ffe5688f23c50f1621bec974d5f997eac109702588c70cd22ec77668983f2d66
+```
+
+且这串盐配 `app_v=2.6.3` / `app_c=205` 也照常通过（版本号不是校验点）。
+→ 客户端常量记在 `Constants.YEX_STATIC_SALT`，别照抄设计稿。
+
+（推测设计稿的 gen16 是重新算的——`gen16 = sha256("+c8z" + xor15405(prefix) + "*j.#" + xor15405(seed))[:16]`，
+但服务端没跟着换，或换了只对新版 api_key 之外的场景生效。）
+
+### 20.3 登录：一次掉齐 loginToken / tokenSeed
+
+`YEXAccountLoginByPhoneNumber`（加密信封：RSA-PKCS1 包 32 字节 AES key + AES-256-GCM 加密 JSON
+`{phone_number, password}`，同时带客户端现生成的 `public_key`）→ 解 `encryptedAccount` 得到：
+
+```
+mid / unionid / openid / loginToken / tokenSeed / deviceToken / phoneNumber / vipStatus / vipExpireAt
+```
+
+实测 mid=25983724（与 v1 登录一致）。老链路 `STAccountLogin3` 响应里**没有** `loginToken/tokenSeed`，
+以前得再补一次 YEX 登录（`YexLogin`）——现在一步到位。
+客户端实现：`YexLogin.passwordLogin` 改用新通道 + 新盐；`FkstClient.login` 先走新通道，失败回落旧通道。
+
+### 20.4 `ExchangeSTCoin` 硬币 → 勋章：复活了
+
+老通道下它永远短路回「硬币兑换勋章功能已全面升级，请APP升级最新版本了解详情」（见第十九节）。
+**换新通道后开始走真实业务校验**：
+
+```
+POST /ExchangeSTCoin count=1（账号硬币 8）
+→ {"res":2,"remind_hint":"硬币数量不足，兑换失败"}
+POST /ExchangeSTCoin count=0 / -1 / abc
+→ {"res":1,"remind_hint":"参数异常1"}
+POST /ExchangeSTCoin（缺 count）
+→ {"res":1,"error":"count field missing"}
+```
+
+- 之前「换过 app_v / app_c 都没用」的结论没错 —— 差的不是版本号，是**整套签名通道**（api_key + HMAC）
+- `count` 是**要兑换的勋章数**（与 `ExchangeSTMedal` 的勋章入参对称）
+- 兑换比例未暴露在接口里（客户端不猜，交给服务端结算）；**硬币 8 枚换 1 枚都不够**，说明单枚勋章 > 8 硬币
+- `ExchangeSTMedal` count=1 → 「勋章数量不足，兑换失败」，与下面算出来的勋章余额 0 吻合
+
+### 20.5 勋章余额的估算：`STMedalDetails` 流水
+
+`STMedalDetails(page=0, tab, ct)`：`tab=1` 是**获得**、`tab=2` 是**消耗**、其余 tab 为空；`over=true` 表示没有更多。
+
+本账号（2026-12-24）：
+
+| tab | 记录 | 含义 |
+|---|---|---|
+| 1 | type=9 number=1 2026/09/25 10:01「新注册获取」 | +1 |
+| 2 | type=101 number=1 2026/09/25 10:15「兑换硬币」 | −1 |
+
+→ 勋章余额 ≈ Σ(tab=1) − Σ(tab=2) = 0（与 `ExchangeSTMedal` 判「数量不足」一致）。
+客户端 `Api.medalBalance` 就按这个算，「我的」页硬币卡显示当前勋章数。
+
+### 20.6 新 API 端点盘点（211 个，按分类）
+
+| 分类 | 数量 | 备注 |
+|---|---|---|
+| 试卷/题库/刷题 | 58 | 新增：试卷包、题库包、组卷、统考卷、`GetSTMyPapers`/`UpdateSTPaperAnswer` |
+| 社交/消息/评论 | 42 | 评论/解释/作品评论三套 + 快截卡 `GetSTFastCards` + 私信匿名发送 |
+| 作品/笔记/发现/上传 | 41 | **创作者中心**：`GetSTCreatorWorks` / `UpdateWorks` / `BecomeCreator` / `PayCreatorWork` |
+| 支付/金币/会员/订单 | 29 | `ExchangeSTCoin`（复活）、`ExchangeSTMedal`、名片 `ExchangeSTVCard`、订单支付 |
+| 系统/其他 | 23 | `GetSTParams`、`STModuleSet`（模块/年级标签开关）、上报类 |
+| 账号/认证 | 18 | **YEX 家族**：加密登录、设备管理 `YEXAccountDevice`（踢下线）、发送/校验验证码、绑定、注销 |
+
+本次客户端用到的：`YEXAccountLoginByPhoneNumber`（登录）、`ExchangeSTCoin`（硬币→勋章）、
+`ExchangeSTMedal`、`STMedalDetails`（勋章余额估算）。其余新端点（创作者作品、目标打卡
+`GetSTGoals`/`AddSTGoals`、错题本 `GetSTErrorQuestionFolder`、`YEXGetData`/`YEXGetTotal` 等）
+留作后续迭代。
